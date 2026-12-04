@@ -366,4 +366,371 @@ footer {
 
     <div class="card">
 
-        <h
+                <h2>🏆 추첨 결과</h2>
+
+        <p>당첨 번호를 확인하세요!</p>
+
+        <div id="resultPanel" class="result hidden">
+            <div>당첨 번호</div>
+            <div class="result-number" id="resultNumber">?</div>
+            <div id="resultNickname"></div>
+        </div>
+
+        <button class="secondary" onclick="backToWaiting()">
+            대기실로 돌아가기
+        </button>
+
+    </div>
+
+</section>
+
+</div>
+
+<footer>
+    RANDOM © 2026 · TREASURE NUMBER DRAW
+</footer>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+
+<script>
+const firebaseConfig = {
+    apiKey: "여기에_API_KEY",
+    authDomain: "random-e35dc.firebaseapp.com",
+    databaseURL: "여기에_DATABASE_URL",
+    projectId: "random-e35dc",
+    storageBucket: "여기에_STORAGE_BUCKET",
+    messagingSenderId: "여기에_MESSAGING_SENDER_ID",
+    appId: "여기에_APP_ID"
+};
+
+firebase.initializeApp(firebaseConfig);
+
+const auth = firebase.auth();
+const db = firebase.database();
+
+let myUid = null;
+let myNickname = "";
+let roomCode = "";
+let roomRef = null;
+let roomData = null;
+let isHost = false;
+let roomListener = null;
+
+const authReady = auth.signInAnonymously()
+.then(user => {
+    myUid = user.user.uid;
+});
+
+function showSection(id) {
+    ["home", "waiting", "game"].forEach(name => {
+        document.getElementById(name)
+        .classList.toggle("hidden", name !== id);
+    });
+}
+
+function generateCode() {
+    return Math.floor(100000 + Math.random() * 900000).toString();
+}
+
+async function createRoom() {
+    await authReady;
+
+    const nickname = document.getElementById("nickname").value.trim();
+
+    if (!nickname) return alert("닉네임을 입력해 주세요!");
+
+    myNickname = nickname;
+    roomCode = generateCode();
+    roomRef = db.ref("rooms/" + roomCode);
+
+    try {
+        await roomRef.set({
+            host: myUid,
+            status: "waiting",
+            maxNumber: 19,
+            players: {
+                [myUid]: {
+                    nickname: myNickname,
+                    chest: null,
+                    number: null
+                }
+            }
+        });
+
+        isHost = true;
+        enterRoom();
+
+    } catch (error) {
+        alert("방 만들기 실패: " + error.message);
+    }
+}
+
+async function joinRoom() {
+    await authReady;
+
+    const nickname = document.getElementById("nickname").value.trim();
+    const code = document.getElementById("joinCode").value.trim();
+
+    if (!nickname) return alert("닉네임을 입력해 주세요!");
+    if (!/^\d{6}$/.test(code)) return alert("6자리 방 코드를 입력하세요!");
+
+    myNickname = nickname;
+    roomCode = code;
+    roomRef = db.ref("rooms/" + roomCode);
+
+    try {
+        const snapshot = await roomRef.once("value");
+
+        if (!snapshot.exists()) return alert("방이 없습니다!");
+
+        const data = snapshot.val();
+
+        if (data.status !== "waiting") {
+            return alert("이미 추첨이 시작된 방입니다.");
+        }
+
+        await roomRef.child("players/" + myUid).set({
+            nickname: myNickname,
+            chest: null,
+            number: null
+        });
+
+        isHost = data.host === myUid;
+        enterRoom();
+
+    } catch (error) {
+        alert("참가 실패: " + error.message);
+    }
+}
+
+function enterRoom() {
+    document.getElementById("roomCodeDisplay").textContent = roomCode;
+
+    showSection("waiting");
+
+    roomListener = snapshot => {
+        if (!snapshot.exists()) {
+            alert("방이 종료되었습니다.");
+            leaveRoom(false);
+            return;
+        }
+
+        roomData = snapshot.val();
+
+        updatePlayers();
+
+        document.getElementById("hostControls")
+        .classList.toggle("hidden", !isHost);
+
+        document.getElementById("numberRange").disabled = !isHost;
+        document.getElementById("saveSettings").disabled = !isHost;
+
+        if (roomData.status === "waiting") {
+            showSection("waiting");
+        } else {
+            showSection("game");
+        }
+
+        if (roomData.status === "result") showResult();
+
+        if (roomData.status === "game") {
+            document.querySelectorAll(".chest").forEach(button => {
+                button.disabled = false;
+            });
+        }
+    };
+
+    roomRef.on("value", roomListener);
+}
+
+function updatePlayers() {
+    const players = roomData.players || {};
+    const list = document.getElementById("playerList");
+
+    list.innerHTML = "";
+
+    Object.entries(players).forEach(([uid, player]) => {
+        const div = document.createElement("div");
+        div.className = "player";
+
+        const name = document.createElement("span");
+        name.textContent = player.nickname;
+
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = uid === roomData.host ? "방장" :
+            player.number != null ? "추첨 완료" : "참가자";
+
+        div.append(name, badge);
+        list.appendChild(div);
+    });
+
+    document.getElementById("playerCount").textContent =
+        "현재 참가자: " + Object.keys(players).length + "명";
+
+    document.getElementById("numberRange").value =
+        roomData.maxNumber || 19;
+
+    changeNumberLabel();
+}
+
+function changeNumberLabel() {
+    document.getElementById("numberLabel").textContent =
+        document.getElementById("numberRange").value;
+}
+
+async function saveSettings() {
+    if (!isHost) return;
+
+    const maxNumber = Number(document.getElementById("numberRange").value);
+
+    const count = Object.keys(roomData.players || {}).length;
+
+    if (maxNumber < count) {
+        return alert("참가자 수보다 번호 범위가 커야 합니다!");
+    }
+
+    await roomRef.update({ maxNumber });
+    alert("설정이 저장되었습니다!");
+}
+
+async function startGame() {
+    if (!isHost) return;
+
+    const snapshot = await roomRef.once("value");
+    const data = snapshot.val();
+
+    const count = Object.keys(data.players || {}).length;
+
+    if (count > data.maxNumber) {
+        return alert("번호가 참가자보다 적습니다!");
+    }
+
+    const updates = { status: "game" };
+
+    Object.keys(data.players).forEach(uid => {
+        updates["players/" + uid + "/chest"] = null;
+        updates["players/" + uid + "/number"] = null;
+    });
+
+    await roomRef.update(updates);
+}
+
+async function chooseChest(chestNumber) {
+    if (!roomRef || !roomData || roomData.status !== "game") return;
+
+    const transaction = await roomRef.transaction(data => {
+        if (!data || data.status !== "game") return;
+
+        const player = data.players?.[myUid];
+
+        if (!player || player.number != null) return;
+
+        const used = Object.values(data.players)
+            .map(p => p.number)
+            .filter(n => n != null);
+
+        const available = [];
+
+        for (let i = 1; i <= data.maxNumber; i++) {
+            if (!used.includes(i)) available.push(i);
+        }
+
+        if (!available.length) return;
+
+        const number = available[Math.floor(Math.random() * available.length)];
+
+        player.chest = chestNumber;
+        player.number = number;
+
+        return data;
+    });
+
+    if (!transaction.committed) {
+        return alert("이미 추첨했거나 번호가 부족합니다!");
+    }
+
+    document.querySelectorAll(".chest").forEach((button, index) => {
+        button.classList.toggle("selected", index + 1 === chestNumber);
+        button.disabled = true;
+    });
+
+    document.getElementById("chosenMessage").textContent =
+        "상자 " + chestNumber + " 선택 완료!";
+
+    const latest = (await roomRef.once("value")).val();
+
+    const players = Object.values(latest.players);
+
+    if (players.every(p => p.number != null)) {
+        await roomRef.update({ status: "result" });
+    }
+}
+
+function showResult() {
+    const player = roomData.players?.[myUid];
+
+    if (!player || player.number == null) return;
+
+    document.getElementById("resultPanel").classList.remove("hidden");
+    document.getElementById("resultNumber").textContent = player.number;
+    document.getElementById("resultNickname").textContent =
+        myNickname + "님의 당첨 번호입니다!";
+
+    document.getElementById("gameStatus").textContent =
+        "추첨이 완료되었습니다!";
+}
+
+function backToWaiting() {
+    alert("새로운 추첨을 하려면 새로운 방을 만들어 주세요.");
+    leaveRoom();
+}
+
+async function copyCode() {
+    try {
+        await navigator.clipboard.writeText(roomCode);
+        alert("방 코드가 복사되었습니다!");
+    } catch {
+        alert("방 코드: " + roomCode);
+    }
+}
+
+async function leaveRoom(removePlayer = true) {
+    if (roomRef && roomListener) {
+        roomRef.off("value", roomListener);
+    }
+
+    if (roomRef && removePlayer) {
+        try {
+            if (isHost) {
+                await roomRef.remove();
+            } else {
+                await roomRef.child("players/" + myUid).remove();
+            }
+        } catch (error) {
+            console.error(error);
+        }
+    }
+
+    roomRef = null;
+    roomListener = null;
+    roomData = null;
+    roomCode = "";
+    isHost = false;
+
+    document.getElementById("resultPanel").classList.add("hidden");
+
+    document.querySelectorAll(".chest").forEach(button => {
+        button.disabled = false;
+        button.classList.remove("selected");
+    });
+
+    showSection("home");
+}
+</script>
+
+</body>
+</html>
